@@ -285,10 +285,24 @@ def validation_error_code(error):
 
 def capture_response(events,model):
     if not isinstance(events,list) or not events:raise ValueError('Missing Muse event stream')
-    terminals=[];usage=[];run_ids=set();configured=0;model_tasks={};statuses=[]
+    terminals=[];usage=[];run_ids=set();command_ids=set();configured=0;model_tasks={};statuses=[]
     for e in events:
         if not isinstance(e,dict) or e.get('schema_version')!=1 or e.get('payload_type') not in REVIEW_EVENTS or not isinstance(e.get('payload'),dict):raise ValueError('Unrecognized Muse event; completion unknown')
         kind=e['payload_type'];p=e['payload'];run=p.get('run_stream')
+        if kind in {'run.usage','run.terminal.completed'}:
+            command=p.get('command_id')
+            if (not isinstance(run,dict) or run.get('kind')!='run'
+                or not isinstance(run.get('id'),str) or not run['id']
+                or not isinstance(command,str) or not command):
+                raise ValueError('Ambiguous Muse completion or run identity')
+            # Compare the envelope when present. Both completion records must
+            # carry their own payload identity even in streams without envelopes.
+            if 'stream' in e:
+                envelope=e['stream']
+                if (not isinstance(envelope,dict) or envelope.get('kind')!='run'
+                    or envelope.get('id')!=run['id']):
+                    raise ValueError('Ambiguous Muse completion or run identity')
+            command_ids.add(command)
         if isinstance(run,dict):run_ids.add(run.get('id'))
         if kind=='run.model.configured':
             configured+=1
@@ -317,7 +331,8 @@ def capture_response(events,model):
             or not isinstance(inner.get('kind'),str) or not isinstance(inner.get('message'),str)
             or not isinstance(inner.get('details'),dict)):
             raise ValueError('Invalid Muse task status')
-    if len(terminals)!=1 or len(usage)!=1 or len(run_ids)!=1 or None in run_ids:raise ValueError('Ambiguous Muse completion or run identity')
+    if len(terminals)!=1 or len(usage)!=1 or len(run_ids)!=1 or None in run_ids or len(command_ids)!=1:
+        raise ValueError('Ambiguous Muse completion or run identity')
     t=terminals[0];u=usage[0];text=t.get('text');models=u.get('models')
     if (t.get('terminal')!='completed' or t.get('reason') is not None or not isinstance(text,str) or not text.strip()
         or u.get('calls')!=1 or u.get('completed_calls')!=1 or u.get('failed_calls')!=0 or u.get('cancelled_calls')!=0

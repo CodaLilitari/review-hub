@@ -207,6 +207,31 @@ class MuseCodeTests(unittest.TestCase):
         self.assertTrue(got['model_review_completed'])
         self.assertEqual(got['result_text'],'Concrete review.')
 
+    def test_usage_and_terminal_each_identify_the_same_run_and_command(self):
+        model='muse-wonder-full-1.0'
+        for index in (0,1):
+            for field in ('run_stream','command_id'):
+                records=response()
+                del records[index]['payload'][field]
+                with self.subTest(index=index,missing=field),self.assertRaises(ValueError):
+                    m.capture_response(records,model)
+            for key,value in [('command_id','other'),('command_id',''),
+                              ('run_stream',{'kind':'run','id':'other'}),
+                              ('run_stream',{'kind':'session','id':'run-1'})]:
+                records=response()
+                records[index]['payload'][key]=value
+                with self.subTest(index=index,key=key,value=value),self.assertRaises(ValueError):
+                    m.capture_response(records,model)
+            records=response()
+            records[index]['stream']['id']='other'
+            with self.subTest(index=index,envelope='other'),self.assertRaises(ValueError):
+                m.capture_response(records,model)
+        records=response()
+        for record in records:
+            del record['stream']
+            record['payload']['command_id']='command-17'
+        self.assertEqual(m.capture_response(records,model)['provider_run_id'],'run-1')
+
     def test_rejects_partial_failed_mismatched_and_duplicate_completion(self):
         variants=[response()[:1],response()+[response()[-1]]]
         for key,value in [('terminal','failed'),('reason','max_model_steps'),('text','')]:
