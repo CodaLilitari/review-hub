@@ -41,7 +41,7 @@ class MuseCodeTests(unittest.TestCase):
 
     def test_native_metadata_cannot_change_model_or_attach_an_unproposed_task(self):
         variants=[]
-        for key,value in [('provider_id','other'),('model_id','another-model')]:
+        for key,value in [('provider_id','other'),('model_id','another-model'),('command_id','other')]:
             events=native_model_response();events[0]['payload'][key]=value;variants.append(events)
         events=native_model_response();events.insert(0,copy.deepcopy(events[0]));variants.append(events)
         events=native_model_response();events[3]['payload']['task_id']='unknown-task';variants.append(events)
@@ -111,6 +111,36 @@ class MuseCodeTests(unittest.TestCase):
         self.assertEqual(diagnostic['stdout']['event_counts']['unrecognized'],1)
         self.assertNotIn('PRIVATE_','\n'.join(files.values()))
 
+    def test_ambiguous_delivery_is_not_reported_as_a_received_response(self):
+        valid=b'\n'.join(json.dumps(e).encode() for e in response())
+        for raw,timed_out,returncode in [(b'',False,0),(b'',False,1),(b'invalid',False,0),
+                                         (b'',True,1),(valid,True,1)]:
+            with self.subTest(raw=raw,timed_out=timed_out,returncode=returncode):
+                code,meta,files=self.run_fake_review(raw,timed_out=timed_out,returncode=returncode)
+                self.assertEqual(code,1)
+                self.assertEqual(meta['status'],'delivery_unknown')
+                self.assertTrue(meta['submission_attempted'])
+                self.assertFalse(meta['model_review_completed'])
+                self.assertNotIn('result.txt',files)
+
+    def test_error_and_malformed_usage_cannot_verify_completion(self):
+        variants=[]
+        for key,value in [('error','PRIVATE_ERROR'),('calls',True),('completed_calls',1.0),
+                          ('failed_calls',False),('cancelled_calls',False)]:
+            events=response();events[0]['payload'][key]=value;variants.append(events)
+        events=response();events[0]['payload']['models'][0]['calls']=True;variants.append(events)
+        events=response();events[-1]['payload']['error']='PRIVATE_ERROR';variants.append(events)
+        for events in variants:
+            with self.subTest(events=events):
+                raw=b'\n'.join(json.dumps(e).encode() for e in events)
+                code,meta,files=self.run_fake_review(raw)
+                self.assertEqual(code,1)
+                self.assertFalse(meta['model_review_completed'])
+                self.assertNotIn('result.txt',files)
+                self.assertNotIn('PRIVATE_ERROR','\n'.join(files.values()))
+                if 'error' in events[-1]['payload']:
+                    self.assertNotIn('unverified-result.txt',files)
+
     def test_timeout_with_valid_terminal_preserves_candidate_without_claiming_completion(self):
         raw=b'\n'.join(json.dumps(e).encode() for e in response())
         code,meta,files=self.run_fake_review(raw,timed_out=True,returncode=1)
@@ -151,6 +181,7 @@ class MuseCodeTests(unittest.TestCase):
         self.assertEqual(code,1)
         self.assertFalse(meta['model_review_completed'])
         self.assertEqual(meta.get('completion_validation_error'),'unrecognized_event')
+        self.assertEqual(meta['status'],'response_received_unverified')
         self.assertEqual(meta.get('response_parse_status'),'terminal_answer_validation_failed')
         self.assertEqual(files.get('unverified-result.txt'),'Concrete review.\n')
         self.assertNotIn('result.txt',files)
@@ -215,7 +246,7 @@ class MuseCodeTests(unittest.TestCase):
                 del records[index]['payload'][field]
                 with self.subTest(index=index,missing=field),self.assertRaises(ValueError):
                     m.capture_response(records,model)
-            for key,value in [('command_id','other'),('command_id',''),
+            for key,value in [('command_id','other'),('command_id',''),('command_id','  '),
                               ('run_stream',{'kind':'run','id':'other'}),
                               ('run_stream',{'kind':'session','id':'run-1'})]:
                 records=response()

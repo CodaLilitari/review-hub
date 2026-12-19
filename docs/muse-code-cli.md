@@ -45,7 +45,8 @@ arbitrary agentic code. This route accepts bounded UTF-8/source packets only;
 native images, binary attachments, workspace edits and resume are not implemented.
 
 The JSONL parser requires one successful terminal event, one matching model
-usage record, a consistent run ID, and no failed/cancelled/model-extra calls.
+usage record, matching run and command IDs, and integer call counts showing
+exactly one completed call. Errors in either record invalidate completion.
 Native 1.4.14 model-configuration and task-status metadata are accepted narrowly:
 configuration must name Meta and the selected model, and each status must match
 the ID/stream of an admitted model-response task with the observed field types.
@@ -76,11 +77,13 @@ native process or stream validation fails, the helper saves
 candidate for reconciliation, not a successful Hub review. A fixed
 `completion_validation_error` category identifies the failed check without
 copying arbitrary exception text. Ambiguous terminal events are not retained.
-No final answer is
-reconstructed from partial output or reasoning deltas. `--max-model-steps 1`
-caps model turns, not wall-clock duration; the native CLI documents exit 1 for
-failure/cancellation, including reaching that cap. The helper's separate
-timeout remains bounded and terminates the child process tree.
+The helper marks a clean exit with one identifiable but unverified answer as
+`response_received_unverified`. An interrupted process, missing output or
+ambiguous stream leaves delivery unknown, even when a candidate is saved.
+The helper never reconstructs an answer from partial output or reasoning deltas.
+`--max-model-steps 1` caps model turns. The native CLI documents exit 1 for
+failure or cancellation, including reaching that cap. A separate timeout
+limits elapsed time and terminates the child process tree.
 
 Fresh project-bound usage observation and explicit model selection remain Hub
 gates. A verified signature or successful model query alone is not a review.

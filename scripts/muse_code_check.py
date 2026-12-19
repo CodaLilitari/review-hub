@@ -269,7 +269,7 @@ def terminal_candidate(events):
     if len(terminals)!=1:return None
     event=terminals[0];p=event.get('payload')
     if (event.get('schema_version')!=1 or event['payload_type']!='run.terminal.completed' or not isinstance(p,dict)
-        or p.get('terminal')!='completed' or p.get('reason') is not None):return None
+        or p.get('terminal')!='completed' or p.get('reason') is not None or p.get('error') is not None):return None
     text=p.get('text')
     return text.strip() if isinstance(text,str) and text.strip() else None
 
@@ -289,13 +289,13 @@ def capture_response(events,model):
     for e in events:
         if not isinstance(e,dict) or e.get('schema_version')!=1 or e.get('payload_type') not in REVIEW_EVENTS or not isinstance(e.get('payload'),dict):raise ValueError('Unrecognized Muse event; completion unknown')
         kind=e['payload_type'];p=e['payload'];run=p.get('run_stream')
-        if kind in {'run.usage','run.terminal.completed'}:
+        if kind in {'run.model.configured','run.usage','run.terminal.completed'}:
             command=p.get('command_id')
             if (not isinstance(run,dict) or run.get('kind')!='run'
-                or not isinstance(run.get('id'),str) or not run['id']
-                or not isinstance(command,str) or not command):
+                or not isinstance(run.get('id'),str) or not run['id'].strip()
+                or not isinstance(command,str) or not command.strip()):
                 raise ValueError('Ambiguous Muse completion or run identity')
-            # Compare the envelope when present. Both completion records must
+            # Compare the envelope when present. All three event types must
             # carry their own payload identity even in streams without envelopes.
             if 'stream' in e:
                 envelope=e['stream']
@@ -334,9 +334,13 @@ def capture_response(events,model):
     if len(terminals)!=1 or len(usage)!=1 or len(run_ids)!=1 or None in run_ids or len(command_ids)!=1:
         raise ValueError('Ambiguous Muse completion or run identity')
     t=terminals[0];u=usage[0];text=t.get('text');models=u.get('models')
+    # A JSON boolean or float can compare equal to an integer in Python.
+    counts={'calls':1,'completed_calls':1,'failed_calls':0,'cancelled_calls':0}
     if (t.get('terminal')!='completed' or t.get('reason') is not None or not isinstance(text,str) or not text.strip()
-        or u.get('calls')!=1 or u.get('completed_calls')!=1 or u.get('failed_calls')!=0 or u.get('cancelled_calls')!=0
-        or not isinstance(models,list) or len(models)!=1 or models[0].get('model')!=model or models[0].get('calls')!=1):
+        or t.get('error') is not None or u.get('error') is not None
+        or any(type(u.get(key)) is not int or u[key]!=expected for key,expected in counts.items())
+        or not isinstance(models,list) or len(models)!=1 or not isinstance(models[0],dict)
+        or models[0].get('model')!=model or type(models[0].get('calls')) is not int or models[0]['calls']!=1):
         raise ValueError('Muse did not establish a complete single-model answer')
     if events[-1].get('payload_type')!='run.terminal.completed':raise ValueError('Trailing activity after terminal result')
     return {'model_review_completed':True,'response_parse_status':'verified_completion','verified_response_models':[model],
@@ -414,7 +418,12 @@ def main():
                 'reason':None,'calls':1,'completed_calls':1,'failed_calls':0,'cancelled_calls':0,'text':text})
             meta.update(captured);meta.pop('failure_phase',None);meta['status']='completed';code=0
     except Exception as error:
-        meta.update(status='review_failed' if meta['submission_attempted'] else 'preflight_failed',error_type=type(error).__name__,
+        # The Hub interprets review_failed as evidence a response arrived.
+        # A timeout, missing output or an ambiguous stream cannot establish that.
+        status='delivery_unknown' if meta['submission_attempted'] else 'preflight_failed'
+        if meta.get('response_parse_status')=='terminal_answer_validation_failed':
+            status='response_received_unverified'
+        meta.update(status=status,error_type=type(error).__name__,
                     error='Muse Code operation failed; inspect sanitized diagnostics when available; raw provider text discarded',model_review_completed=False)
     finally:meta['finished_utc']=utc_now();write_json(output/'metadata.json',meta)
     print(json.dumps({'status':meta['status'],'submission_attempted':meta['submission_attempted'],'output_dir':str(output)}));return code
